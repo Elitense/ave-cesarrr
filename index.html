@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-<title>Ave César — Prototipo v11 · zonas de clic y personajes ocultos</title>
+<title>Ave César — Versión 30 corregida</title>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&family=Inter:wght@400;500;600&display=swap');
 :root{--gold:#d7b36d;--gold2:#f2d99c;--ink:#100d0a;--felt:#14545a;--cream:#ead8b5}
@@ -1014,7 +1014,14 @@ function botChooseCharacter(p,keys){
   sicario:3.3,espia:4.5,filosofo:3.4,procurador:5.8,arquitecto:5.1,centurion:mil>=3?7:3.2,
   senador:pol>=2?6.2:4,agricultor:p.city.some(c=>rules(c.key).green>0)?6.4:3.5
  }[k]||3)+(diff==='hard'?Math.random()*.7:Math.random()*2.2);
- return [...keys].sort((a,b)=>score(b)-score(a))[0];
+ return keys.map(key=>({key,value:score(key)})).sort((a,b)=>b.value-a.value)[0]?.key||null;
+}
+function botGuessCharacterTarget(p,keys){
+ if(!keys.length)return null;
+ // Fácil e intermedia eligen a ciegas: no pueden conocer el personaje secreto de nadie.
+ if(G.difficulty!=='hard')return keys[Math.floor(Math.random()*keys.length)];
+ // En difícil se conserva una selección más estratégica, pero basada solo en la utilidad del rol.
+ return botChooseCharacter(p,keys);
 }
 function botChooseBuild(p,architectSecond=false){
  const candidates=p.hand.filter(c=>!hasDuplicate(p,c.key)&&costFor(p,c.key)<=p.hand.length-1);
@@ -1033,6 +1040,20 @@ function botChooseBuild(p,architectSecond=false){
    return x;
   };return val(b)-val(a);
  })[0];
+}
+function botShouldBuild(p,candidate){
+ if(!candidate)return false;
+ // Si ya tiene siete edificios, construir permite cerrar la partida en el momento correcto.
+ if(p.city.length>=7)return true;
+ let holdChance=({easy:.34,medium:.26,hard:.12})[G.difficulty]??.25;
+ if(p.city.length<=1)holdChance-=.07;
+ if(p.city.length>=5)holdChance+=.08;
+ if(p.hand.length<=3)holdChance+=.05;
+ if(p.hand.length>=7)holdChance-=.08;
+ const d=BUILDINGS[candidate.key],r=rules(candidate.key);
+ if(d.vp>=4||r.mil>=2||r.pol>=2||candidate.key==='biblioteca'||candidate.key==='oraculo')holdChance-=.08;
+ holdChance=Math.max(.04,Math.min(.48,holdChance));
+ return Math.random()>=holdChance;
 }
 function plantSlots(p){
  const out=[];
@@ -1073,21 +1094,26 @@ async function abilityEspia(p){
  let targetKey;
  const possible=characterOrder.filter(k=>charNumbers[k]>2&&!G.revealedKeys.has(k));
  if(p.index===0)targetKey=await humanChooseOneCharacter('Espía: anunciá un personaje','Elegí un personaje que todavía no haya sido revelado. Si alguien lo tiene, le robarás la mitad de su mano (redondeando hacia arriba).',possible);
- else targetKey=possible.length?possible[Math.floor(Math.random()*possible.length)]:null;
+ else targetKey=botGuessCharacterTarget(p,possible);
  if(targetKey){
-  const targetOwner=G.players.find(x=>x.characterKey===targetKey);
-  if(!targetOwner){
-   const msg=`Nadie eligió al ${charNames[targetKey]}. El Espía no roba cartas por este anuncio.`;
-   log(msg);if(p.index===0)await humanNotice('Espía: personaje no elegido',msg);
-   return;
-  }
+  // No se comprueba ni se comunica aquí si alguien eligió ese personaje.
+  // El robo solo se resuelve si el personaje aparece más adelante en el orden de juego.
   G.spyPlans.push({owner:p.index,targetKey});log(`${p.name} anuncia al ${charNames[targetKey]}.`);
  }
 }
 async function abilityFilosofo(p){
  let target;
  if(p.index===0)target=await humanChoosePlayer('Filósofo: nuevo jugador inicial','Elegí a cualquier jugador excepto al actual jugador inicial.',G.players,[G.firstPlayer]);
- else{const opts=G.players.filter(x=>x.index!==G.firstPlayer);target=opts.sort((a,b)=>a.city.length-b.city.length)[0]||null;}
+ else{
+  const opts=G.players.filter(x=>x.index!==G.firstPlayer);
+  if(opts.length){
+   const counts=G.botPhilosopherTargetCounts||(G.botPhilosopherTargetCounts=Array(G.players.length).fill(0));
+   const least=Math.min(...opts.map(x=>counts[x.index]||0));
+   const balanced=opts.filter(x=>(counts[x.index]||0)===least);
+   target=balanced[Math.floor(Math.random()*balanced.length)]||null;
+   if(target)counts[target.index]=(counts[target.index]||0)+1;
+  }
+ }
  if(!target)return;
  if(target.hand.length){
   let c;
@@ -1157,14 +1183,9 @@ async function sicarioSetup(p){
   const use=await humanAbilityChoice('sicario');
   if(!use)return 'skip';
   chosen=await humanChooseOneCharacter('Sicario: anunciá un personaje','Cuando llegue su turno, el Sicario tomará su habilidad y jugará en su lugar.',all,false);
- }else chosen=all.length?botChooseCharacter(p,all):null;
+ }else chosen=all.length?botGuessCharacterTarget(p,all):null;
  if(chosen){
-  const targetOwner=G.players.find(x=>x.characterKey===chosen);
-  if(!targetOwner){
-   const msg=`Nadie eligió al ${charNames[chosen]}. Por la regla del Sicario, perdés este turno.`;
-   log(msg);if(p.index===0)await humanNotice('Sicario: personaje no elegido',msg);
-   return 'missing';
-  }
+  // El Sicario anuncia el personaje sin recibir confirmación de si fue elegido.
   G.sicarioPlans.push({owner:p.index,targetKey:chosen});
   log(`${p.name} anuncia al ${charNames[chosen]} con Sicario.`);
   return 'assigned';
@@ -1303,9 +1324,6 @@ async function performPlayerTurn(p,roleKey,abilitySuppressed=false){
    log(`${p.name} espera el turno del ${charNames[plan.targetKey]}.`);
    G.turnCursor++;await playNextCharacter();return;
   }
-  if(used==='missing'){
-   G.turnCursor++;await playNextCharacter();return;
-  }
  }
  // Al comienzo del turno se recogen las siembras y se roban cartas.
  await beginTurnDraw(p);
@@ -1328,6 +1346,10 @@ async function runBotTurnAfterAbility(p,abilityKey){
  if(canUseTemple(p)&&p.hand.length>4&&G.difficulty!=='easy')templeAction(p);
  while(p.buildsThisTurn<p.maxBuilds&&p.city.length<8){
   const c=botChooseBuild(p);if(!c)break;
+  if(!botShouldBuild(p,c)){
+   log(`${p.name} decide reservar sus cartas y no construir en esta ronda.`);
+   break;
+  }
   await botThink(p,({easy:850,medium:1400,hard:2000})[G.difficulty]||1400,`${p.name} está pensando si le conviene construir ${label(c.key)}…`);
   const cost=costFor(p,c.key);p.hand.splice(p.hand.findIndex(x=>x.id===c.id),1);
   for(let i=0;i<cost;i++){const pay=botSelectFromHand(p,p.hand,'discard');if(!pay)break;p.hand.splice(p.hand.findIndex(x=>x.id===pay.id),1);G.discard.push(pay);}
@@ -1339,7 +1361,18 @@ async function runBotTurnAfterAbility(p,abilityKey){
 }
 async function playNextCharacter(){
  if(!G||G.over)return;
- if(G.turnCursor>=G.turnOrder.length){await nextRound();return;}
+ if(G.turnCursor>=G.turnOrder.length){
+  // Si el personaje anunciado nunca fue elegido, el Sicario pierde el turno,
+  // pero no se informa de ello al anunciarlo: se sabe recién al terminar la ronda.
+  if(G.sicarioWaiting&&G.sicarioWaiting.size){
+   for(const [,ownerIndex] of G.sicarioWaiting){
+    const owner=G.players[ownerIndex];
+    if(owner)log(`${owner.name} no encontró al personaje anunciado por Sicario y perdió su turno.`);
+   }
+   G.sicarioWaiting.clear();
+  }
+  await nextRound();return;
+ }
  const key=G.turnOrder[G.turnCursor];const p=G.players.find(x=>x.characterKey===key);
  if(!p){G.turnCursor++;return playNextCharacter();}
  // Si este personaje había sido anunciado por Sicario, el Sicario resuelve su habilidad y juega.
@@ -1369,24 +1402,66 @@ async function performSuppressedTurn(p,key){
  if(p.index===0){renderHumanAction(p);}
  else await runBotTurnAfterAbility(p,null);
 }
-function initialTurnOrder(players){
- const nums=shuffle([1,2,3,4,5,6,7,8]);
- players.forEach((p,i)=>p.setupNumber=nums[i]);
- return players.reduce((best,p)=>p.setupNumber<best.setupNumber?p:best,players[0]).index;
+async function initialTurnOrder(players){
+ const deck=shuffle([...characterOrder]);
+ const drawOrder=shuffle([...players]);
+ const completed=new Set();
+ const progressMarkup=(current=null,revealed=false)=>`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:10px;max-height:48vh;overflow:auto;padding:6px">${drawOrder.map(p=>{
+  const isRevealed=completed.has(p.index)||(p===current&&revealed);
+  const face=isRevealed&&p.setupCharacter;
+  const visual=face
+   ? `<img src="${CARD_ART[p.setupCharacter]}" alt="${escapeHtml(charNames[p.setupCharacter])}" style="width:70px;height:98px;object-fit:fill;border:1px solid #c9a66b;border-radius:6px;box-shadow:0 4px 12px #0009">`
+   : `<div style="width:70px;height:98px;display:grid;place-items:center;border:3px double #c9a66b;border-radius:6px;background:repeating-linear-gradient(45deg,#24484a,#24484a 6px,#173235 6px,#173235 12px);color:#e9cc8e;font:28px Georgia">✦</div>`;
+  const subtitle=face?`${charNumbers[p.setupCharacter]} · ${escapeHtml(charNames[p.setupCharacter])}`:(p===current?'Tu carta está boca abajo':'Esperando');
+  return `<div style="display:flex;flex-direction:column;align-items:center;gap:5px;text-align:center;color:#f2e2c4;min-width:0">${visual}<b style="font-size:11px">${escapeHtml(p.name)}</b><small style="font-size:10px;color:#d4bd91">${subtitle}</small></div>`;
+ }).join('')}</div>`;
+
+ for(const p of drawOrder){
+  if(p.index===0){
+   await new Promise(resolve=>{
+    showModal('Sorteo inicial del Jugador Inicial','Cada participante saca a ciegas una carta de Personaje. El número de orden más bajo será el Jugador Inicial.',progressMarkup(p,false),'<button class="game-btn" id="initialDrawButton">Sacar mi carta</button>');
+    $('initialDrawButton').onclick=()=>{
+     p.setupCharacter=deck.pop();p.setupNumber=charNumbers[p.setupCharacter];
+     showModal('Tu carta del sorteo',`Sacaste ${charNames[p.setupCharacter]} · número ${p.setupNumber}.`,progressMarkup(p,true),'<button class="game-btn" id="initialDrawContinue">Continuar sorteo</button>');
+     $('initialDrawContinue').onclick=()=>{completed.add(p.index);hideModal();resolve();};
+    };
+   });
+  }else{
+   showModal('Sorteo inicial del Jugador Inicial',`${p.name} está tomando una carta de Personaje a ciegas…`,progressMarkup(p,false),'');
+   await delay(650);
+   p.setupCharacter=deck.pop();p.setupNumber=charNumbers[p.setupCharacter];
+   showModal('Sorteo inicial del Jugador Inicial',`${p.name} sacó ${charNames[p.setupCharacter]} · número ${p.setupNumber}.`,progressMarkup(p,true),'');
+   await delay(850);
+   completed.add(p.index);
+  }
+ }
+ const first=players.reduce((best,p)=>p.setupNumber<best.setupNumber?p:best,players[0]);
+ await new Promise(resolve=>{
+  showModal('Resultado del sorteo',`${first.name} obtuvo el número más bajo (${first.setupNumber}) y será el Jugador Inicial de la primera ronda.`,progressMarkup(null,true),'<button class="game-btn" id="initialDrawFinish">Comenzar partida</button>');
+  $('initialDrawFinish').onclick=()=>{hideModal();resolve();};
+ });
+ return first.index;
 }
 function cardArrayByIds(hand,ids){return ids.map(id=>hand.find(c=>c.id===id)).filter(Boolean);}
+async function botDraftPause(p,action){
+ const ms=({easy:650,medium:950,hard:1200})[G.difficulty]||950;
+ await botThink(p,ms,`${p.name} está ${action} los personajes disponibles…`);
+ await delay(220);
+}
 async function chooseDraftPick(p,hand,text='Elegí un personaje'){
  if(p.index===0){
   const picks=await humanPickCards('Selección de personajes',text,hand.map(k=>({kind:'character',key:k})),1,1);
   return picks[0]?.key||hand[0];
  }
- const k=botChooseCharacter(p,hand);await delay(130);return k;
+ await botDraftPause(p,'evaluando');
+ return botChooseCharacter(p,hand);
 }
 async function chooseDraftDiscard(p,hand){
  if(p.index===0){
   const picks=await humanPickCards('Descartar personaje','Elegí una carta para descartarla boca abajo.',hand.map(k=>({kind:'character',key:k})),1,1);
   return picks[0]?.key||hand[0];
  }
+ await botDraftPause(p,'decidiendo qué descartar');
  return botChooseCharacter(p,hand);
 }
 async function characterDraft(){
@@ -1412,6 +1487,7 @@ async function characterDraft(){
    if(picks[0]?.type==='blind'){last.characterKey=blind;last.characterFromHidden=true;G.charHidden.push(deck[0]);}
    else{last.characterKey=deck[0];last.characterFromHidden=false;G.charHidden.push(blind);}
   }else{
+   await botDraftPause(last,'comparando sus dos opciones finales');
    const chooseBlind=Math.random()<.5;last.characterKey=chooseBlind?blind:deck[0];G.charHidden.push(chooseBlind?deck[0]:blind);
   }
   G.characterRemaining=0;
@@ -1430,7 +1506,10 @@ async function characterDraft(){
     if(p.index===0){
      const picks=await humanPickCards('Última elección (7 jugadores)','Elegí la carta que recibiste o la carta apartada boca abajo. La segunda opción es desconocida.',[{kind:'character',key:visible},{blind:true,id:'mystery'}],1,1);
      if(picks[0]?.type==='blind'){p.characterKey=blind;p.characterFromHidden=true;G.charHidden.push(visible);}else{p.characterKey=visible;p.characterFromHidden=false;G.charHidden.push(blind);}
-    }else{const chooseBlind=Math.random()<.5;p.characterKey=chooseBlind?blind:visible;p.characterFromHidden=chooseBlind;G.charHidden.push(chooseBlind?visible:blind);}
+    }else{
+     await botDraftPause(p,'comparando su carta con la opción oculta');
+     const chooseBlind=Math.random()<.5;p.characterKey=chooseBlind?blind:visible;p.characterFromHidden=chooseBlind;G.charHidden.push(chooseBlind?visible:blind);
+    }
     deck=[];continue;
    }
    const pick=await chooseDraftPick(p,options);p.characterKey=pick;deck=deck.filter(k=>k!==pick);
@@ -1440,6 +1519,7 @@ async function characterDraft(){
  }
  G.players.forEach(setCharacterDisplay);renderTable();
  log('Todos los jugadores eligieron personaje. Comienza la fase de construcción.');
+ await delay(({easy:850,medium:1150,hard:1350})[G.difficulty]||1150);
  G.turnOrder=characterOrder.filter(k=>G.players.some(p=>p.characterKey===k));
  G.turnCursor=0;G.phase='Construcción';G.charEligibleHidden=[];updatePiles();
  await playNextCharacter();
@@ -1457,8 +1537,8 @@ async function setupGame(){
  const bots=shuffle(greekNames.filter(x=>x!==name.toUpperCase())).slice(0,n-1);
  const players=[{index:0,name,bot:false,hand:[],city:[],vp:0,temple:[]}];
  bots.forEach((x,i)=>players.push({index:i+1,name:x,bot:true,hand:[],city:[],vp:0,temple:[]}));
- G={players,difficulty,round:1,phase:'Preparación',firstPlayer:0,procuradorToken:null,deck:makeDeck(),discard:[],log:[],over:false,turnCursor:0,turnOrder:[],revealedKeys:new Set(),spyPlans:[],sicarioPlans:[],sicarioWaiting:new Map(),charFaceUp:null,charHidden:[],charEligibleHidden:[],characterRemaining:8,passFirstAfterFour:false,setupHand:[],currentPlayer:0,canPlantThisTurn:false,pendingSicarioReturn:null,botThinkingPlayer:null,endRoundPending:false,endRoundFinishers:[],pendingAbilityKey:null,abilityUsedThisTurn:false};
- G.firstPlayer=initialTurnOrder(players);
+ G={players,difficulty,round:1,phase:'Preparación',firstPlayer:0,procuradorToken:null,deck:makeDeck(),discard:[],log:[],over:false,turnCursor:0,turnOrder:[],revealedKeys:new Set(),spyPlans:[],sicarioPlans:[],sicarioWaiting:new Map(),charFaceUp:null,charHidden:[],charEligibleHidden:[],characterRemaining:8,passFirstAfterFour:false,setupHand:[],currentPlayer:0,canPlantThisTurn:false,pendingSicarioReturn:null,botThinkingPlayer:null,endRoundPending:false,endRoundFinishers:[],pendingAbilityKey:null,abilityUsedThisTurn:false,botPhilosopherTargetCounts:Array(players.length).fill(0)};
+ G.firstPlayer=await initialTurnOrder(players);
  G.players.forEach(p=>p.setupNumber=p.setupNumber);
  for(const p of G.players){
   p.hand=[];p.city=[];p.vp=0;p.temple=[];p.planted=[];p.architectBuilds=0;
@@ -1468,7 +1548,7 @@ async function setupGame(){
  $('gameStartup').style.display='none';$('gameTopbar').style.display='flex';document.body.classList.add('game-running');
  $('gameActionPanel').style.display='none';$('gameLog').innerHTML='';
  log(`${name} juega contra ${n-1} bots · dificultad ${difficulty==='easy'?'fácil':difficulty==='medium'?'intermedia':'difícil'}.`);
- log(`El sorteo inicial da la primera mano a ${G.players[G.firstPlayer].name}.`);
+ log(`El sorteo inicial determina que ${G.players[G.firstPlayer].name} será el Jugador Inicial.`);
  renderTable();
  await setupStartingHand();
  renderTable();
@@ -1487,7 +1567,7 @@ async function nextRound(){
  G.players.forEach(p=>{p.characterKey=null;p.revealed=false;p.characterSuppressed=false;p.sicarioWaiting=false;});
  G.phase='Nueva ronda';G.currentPlayer=0;renderTable();
  log(`Comienza la ronda ${G.round}.`);
- await delay(350);await characterDraft();
+ await delay(850);await characterDraft();
 }
 function finalScores(){
  const rank=politicalRank();
@@ -1530,9 +1610,16 @@ document.addEventListener('click',e=>{
 function inspectPlayerCity(p){
  $('inspectName').textContent=p.name;
  $('inspectSub').textContent=`${p.city.length} edificios construidos · ${p.vp} PV`;
- $('inspectCharacterImg').src=CARD_ART[p.characterKey||'sicario'];
- $('inspectCharacterName').textContent=p.characterKey?charNames[p.characterKey]:'Personaje todavía no revelado';
- $('inspectCharacterEffect').textContent=p.characterKey?CHARACTERS[p.characterKey].effect:'La carta permanece oculta hasta que se revele.';
+ const canSeeCharacter=p.index===0||p.revealed;
+ const characterKnown=canSeeCharacter&&!!p.characterKey;
+ const characterImg=$('inspectCharacterImg');
+ characterImg.style.display=characterKnown?'block':'none';
+ if(characterKnown){
+  characterImg.src=CARD_ART[p.characterKey];
+  characterImg.alt=`Personaje de ${p.name}: ${charNames[p.characterKey]}`;
+ }
+ $('inspectCharacterName').textContent=characterKnown?charNames[p.characterKey]:(p.index===0?'Todavía no tenés un personaje asignado':'PERSONAJE OCULTO');
+ $('inspectCharacterEffect').textContent=characterKnown?CHARACTERS[p.characterKey].effect:'La carta de Personaje permanece oculta hasta que se revele en el orden de juego.';
  const grid=$('inspectCity');grid.innerHTML='';
  for(let i=0;i<8;i++){const c=p.city[i];const d=document.createElement('div');d.className=c?'inspect-building':'inspect-empty';if(c)d.innerHTML=`<img src="${CARD_ART[c.key]}" alt="${escapeHtml(label(c.key))}">`;else d.textContent='Espacio libre';grid.appendChild(d);}
  $('inspectStats').innerHTML=`<span>Militar <b>${getPlayerSymbols(p,'mil',true)}</b></span><span>Influencia <b>${getPlayerSymbols(p,'pol',true)}</b></span><span>Cartas en mano <b>ocultas</b></span>`;
