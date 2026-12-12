@@ -757,18 +757,29 @@ async function usePendingHumanAbility(){
  renderTable();renderHumanAction(p);
 }
 
-async function botThink(p,baseMs){
+async function botThink(p,baseMs,message){
  if(!p||p.index===0)return;
  G.botThinkingPlayer=p.index;updateTopbar();
+ const toast=$('gameNarrationToast');
+ if(toast&&message){toast.textContent=message;toast.classList.add('visible');}
  await delay(baseMs);
  G.botThinkingPlayer=null;updateTopbar();
+ if(toast&&message&&toast.textContent===message)toast.classList.remove('visible');
 }
 
 function showModal(title,text,content,actions=''){ $('gameDialogTitle').textContent=title;$('gameDialogText').textContent=text||'';$('gameDialogContent').innerHTML=content||'';$('gameDialogActions').innerHTML=actions;$('gameDialog').style.display='flex';}
 function hideModal(){$('gameDialog').style.display='none';}
 function imgCard(c){return CARD_ART[c.key];}
 function gameCardHTML(c,extra=''){const d=BUILDINGS[c.key];return `<button class="game-card ${extra}" data-card-id="${c.id}"><img src="${imgCard(c)}" alt="${escapeHtml(d.name)}"><b>${escapeHtml(d.name)}</b><small>Coste ${d.cost} · ${d.vp} PV</small></button>`;}
-function charCardHTML(k){return `<button class="game-card" data-char="${k}"><img src="${CARD_ART[k]}" alt="${charNames[k]}"><b>${charNames[k]}</b><small>${charNumbers[k]} · Personaje</small></button>`;}
+function charCardHTML(k){
+ const ability=CHARACTERS[k]?.effect||'Habilidad no disponible.';
+ return `<button class="game-card character-choice" data-char="${k}">
+  <img src="${CARD_ART[k]}" alt="${charNames[k]}">
+  <b>${charNumbers[k]} · ${charNames[k]}</b>
+  <span class="character-ability">${escapeHtml(ability)}</span>
+  <small>Tocar para seleccionar</small>
+ </button>`;
+}
 function faceDownHTML(id='blind'){return `<button class="game-card" data-blind="${id}"><div class="back-card">✦</div><b>Carta oculta</b><small>Elección a ciegas</small></button>`;}
 function humanPickCards(title,text,items,min=1,max=1,allowBlind=false){
  return new Promise(resolve=>{
@@ -877,21 +888,30 @@ function setCharacterDisplay(p){
 function renderTable(){
  if(!G)return;
  const seats=[...document.querySelectorAll('.opponent')];
+ const tableWrap=$('tableWrap'),table=$('table');
+ const layout=G.players.length;
+ tableWrap.classList.remove('layout-4','layout-5','layout-6','layout-7');
+ table.classList.remove('layout-4','layout-5','layout-6','layout-7');
+ tableWrap.classList.add(`layout-${layout}`);
+ table.classList.add(`layout-${layout}`);
  seats.forEach((el,i)=>{
-  if(!el.dataset.baseStyle)el.dataset.baseStyle=el.getAttribute('style')||'';
-  el.setAttribute('style',el.dataset.baseStyle);
   el.classList.add('inactive-seat');
-  el.classList.remove('seventh-bot-seat');
+  el.classList.remove('first-player-seat','seventh-bot-seat');
  });
- const seatMap={4:[0,2,5],5:[0,1,4,5],6:[0,1,2,4,5],7:[0,1,2,3,4,5]}[G.players.length]||[0,1,2,4,5];
+ // El jugador humano ocupa siempre el lado inferior. Los bots se distribuyen
+ // uniformemente alrededor del resto de los lados, sin asientos superpuestos.
+ const step=360/layout,rx=40,ry=40;
  G.players.slice(1).forEach((p,i)=>{
-  const seatIndex=seatMap[i]??i;
-  const el=seats[seatIndex];p.seatEl=el;if(!el)return;
-  el.classList.remove('inactive-seat');el.classList.toggle('first-player-seat',p.index===G.firstPlayer);el.dataset.name=p.name;
-  // Con 7 jugadores se usa el asiento central inferior, pero se sube para no tapar tu ciudad.
-  if(G.players.length===7&&seatIndex===3){el.style.left='50%';el.style.top='68%';el.classList.add('seventh-bot-seat');}
-  el.querySelector('.op-name').innerHTML=escapeHtml(p.name)+playerTokenMarkup(p);
-  el.querySelector('.op-sub').textContent=`${p.city.length} edificios · ${p.hand.length} cartas en mano${p.vp?` · ${p.vp} PV`:''}`;
+  const el=seats[i];p.seatEl=el;if(!el)return;
+  const angle=(90+(i+1)*step)*Math.PI/180;
+  const x=50+rx*Math.cos(angle),y=50+ry*Math.sin(angle);
+  el.style.left=`${x.toFixed(2)}%`;
+  el.style.top=`${y.toFixed(2)}%`;
+  el.style.width=layout===4?'190px':layout===5?'166px':'150px';
+  el.classList.remove('inactive-seat');
+  el.classList.toggle('first-player-seat',p.index===G.firstPlayer);
+  el.dataset.name=p.name;
+  el.querySelector('.op-name').innerHTML=escapeHtml(p.name)+playerTokenMarkup(p);  el.querySelector('.op-sub').textContent=`${p.city.length} edificios · ${p.hand.length} cartas en mano${p.vp?` · ${p.vp} PV`:''}`;
   const img=el.querySelector('.op-character');img.src=p.characterKey&&p.revealed?CARD_ART[p.characterKey]:CARD_ART.sicario;
   el.classList.toggle('active-turn',!!(p.characterKey&&p.revealed));
   const row=el.querySelector('.op-city');
@@ -900,6 +920,8 @@ function renderTable(){
   const backs=el.querySelector('.op-hand');backs.innerHTML=Array.from({length:Math.min(p.hand.length,9)},()=>'<i class="back"></i>').join('');
  });
  const own=G.players[0];const board=document.querySelector('.you-board');
+ board.style.left='50%';board.style.top='89%';
+ board.style.width=layout===4?'min(470px,58vw)': 'min(430px,52vw)';
  board.classList.toggle('is-first-player',own.index===G.firstPlayer);
  board.querySelector('b').textContent=`${own.index===G.firstPlayer?'JUGADOR INICIAL · ':''}TU CIUDAD · ${own.city.length} / 8 EDIFICIOS`;
  let ownTokens=board.querySelector('.owner-token-strip');
@@ -1266,8 +1288,8 @@ async function performPlayerTurn(p,roleKey,abilitySuppressed=false){
  if(p.characterFromHidden)log(`${p.name} revela el personaje que eligió a ciegas: ${charNames[roleKey]}. Su habilidad se resuelve normalmente.`);
  G.players.forEach(setCharacterDisplay);renderTable();updateTopbar();
  if(p.index!==0){
-  const thinkMs={easy:1000,medium:1700,hard:2400}[G.difficulty]||1700;
-  await botThink(p,thinkMs);
+  const thinkMs={easy:1400,medium:2300,hard:3200}[G.difficulty]||2300;
+  await botThink(p,thinkMs,`${p.name} analiza su ciudad, las cartas que tiene y la situación de la mesa…`);
  }
  p.templeUsedThisTurn=false;G.pendingAbilityKey=null;G.abilityUsedThisTurn=false;
  await resolveSpyBeforeDraw(p,roleKey);
@@ -1302,11 +1324,11 @@ async function performPlayerTurn(p,roleKey,abilitySuppressed=false){
 }
 async function runBotTurnAfterAbility(p,abilityKey){
  // beginTurnDraw was already completed above; avoid drawing twice.
- await delay(({easy:800,medium:1300,hard:1800})[G.difficulty]||1300);
+ await botThink(p,({easy:1100,medium:1800,hard:2600})[G.difficulty]||1800,`${p.name} evalúa qué puede construir y cómo administrar su mano…`);
  if(canUseTemple(p)&&p.hand.length>4&&G.difficulty!=='easy')templeAction(p);
  while(p.buildsThisTurn<p.maxBuilds&&p.city.length<8){
-  await delay(({easy:650,medium:1100,hard:1550})[G.difficulty]||1100);
   const c=botChooseBuild(p);if(!c)break;
+  await botThink(p,({easy:850,medium:1400,hard:2000})[G.difficulty]||1400,`${p.name} está pensando si le conviene construir ${label(c.key)}…`);
   const cost=costFor(p,c.key);p.hand.splice(p.hand.findIndex(x=>x.id===c.id),1);
   for(let i=0;i<cost;i++){const pay=botSelectFromHand(p,p.hand,'discard');if(!pay)break;p.hand.splice(p.hand.findIndex(x=>x.id===pay.id),1);G.discard.push(pay);}
   p.city.push(c);p.buildsThisTurn++;log(`${p.name} construye ${label(c.key)}.`);
@@ -1660,6 +1682,121 @@ if(ownBoard)ownBoard.addEventListener('click',e=>{
  .op-city.city-grid-four{grid-template-columns:repeat(4,24px)!important;grid-template-rows:repeat(2,36px)!important;min-height:76px!important}
  .op-city.city-grid-four img.live-mini{width:24px!important;height:36px!important;min-width:24px!important;max-width:24px!important;flex-basis:24px!important}
  #gameNarrationToast{font-size:12px;top:19%}
+}
+</style>
+
+
+<style id="v28-layout-state">#tableWrap{transition:width .25s,height .25s}#table{transition:clip-path .25s}</style>
+<style id="v28-polygon-table-and-city-sizes">
+/* Tabla romana con un lado por participante: uno abajo para el usuario. */
+#tableWrap.layout-4{width:min(86vw,1080px);height:min(68vw,790px)}
+#tableWrap.layout-5{width:min(84vw,1060px);height:min(66vw,760px)}
+#tableWrap.layout-6{width:min(84vw,1060px);height:min(66vw,760px)}
+#tableWrap.layout-7{width:min(86vw,1080px);height:min(68vw,790px)}
+/* La figura se dibuja en los pseudo-elementos para que las cartas/jugadores
+   puedan sobresalir del borde sin quedar recortados por clip-path. */
+#table.layout-4,#table.layout-5,#table.layout-6,#table.layout-7{
+ clip-path:none!important;border:0!important;border-radius:0!important;
+ background:transparent!important;box-shadow:none!important;overflow:visible!important;
+}
+#table.layout-4:before,#table.layout-5:before,#table.layout-6:before,#table.layout-7:before{
+ content:"";position:absolute;inset:0;border:15px solid #53391f;
+ background:radial-gradient(ellipse at 50% 46%,#287d79,#15545b 63%,#0d333a);
+ box-shadow:inset 0 0 0 3px #d8b66f,inset 0 0 65px #061b1d,0 28px 55px #000b;
+ border-radius:0;z-index:0;
+}
+#table.layout-4:before{clip-path:polygon(11% 11%,89% 11%,89% 89%,11% 89%)}
+#table.layout-5:before{clip-path:polygon(22.9% 87.2%,6.3% 35.8%,50% 4%,93.7% 35.8%,77.1% 87.2%)}
+#table.layout-6:before{clip-path:polygon(27% 89.8%,4% 50%,27% 10.2%,73% 10.2%,96% 50%,73% 89.8%)}
+#table.layout-7:before{clip-path:polygon(30% 91.4%,5.4% 60.2%,14.1% 21.2%,50% 4%,85.9% 21.2%,94.6% 60.2%,70% 91.4%)}
+#table.layout-4:after,#table.layout-5:after,#table.layout-6:after,#table.layout-7:after{
+ inset:24px;border:2px solid #d8b66f88;border-radius:0;z-index:0;
+}
+#table.layout-4:after{clip-path:polygon(11% 11%,89% 11%,89% 89%,11% 89%)}
+#table.layout-5:after{clip-path:polygon(22.9% 87.2%,6.3% 35.8%,50% 4%,93.7% 35.8%,77.1% 87.2%)}
+#table.layout-6:after{clip-path:polygon(27% 89.8%,4% 50%,27% 10.2%,73% 10.2%,96% 50%,73% 89.8%)}
+#table.layout-7:after{clip-path:polygon(30% 91.4%,5.4% 60.2%,14.1% 21.2%,50% 4%,85.9% 21.2%,94.6% 60.2%,70% 91.4%)}
+#table .inlay,#table .opponent,#table .you-board,#table .center-piles{z-index:1}
+#tableWrap.layout-4 .opponent{width:190px;min-height:138px}
+#tableWrap.layout-5 .opponent{width:166px;min-height:130px}
+#tableWrap.layout-6 .opponent,#tableWrap.layout-7 .opponent{width:150px;min-height:124px}
+#tableWrap.layout-4 .op-city.city-grid-four{
+ display:grid;grid-template-columns:repeat(4,36px);grid-template-rows:repeat(2,53px);
+ justify-content:center;align-content:center;gap:3px;min-height:111px
+}
+#tableWrap.layout-4 .op-city.city-grid-four img.live-mini{
+ width:36px!important;height:53px!important;min-width:36px!important;max-width:36px!important;flex:0 0 36px!important
+}
+#tableWrap .you-board{top:89%!important;width:min(430px,52vw);padding:10px}
+#tableWrap.layout-4 .you-board{width:min(490px,62vw)!important;padding:13px}
+#tableWrap .your-buildings.city-grid-four{
+ display:grid!important;grid-template-columns:repeat(4,40px)!important;grid-template-rows:repeat(2,58px)!important;
+ gap:5px!important;justify-content:center!important;align-content:center!important
+}
+#tableWrap .your-buildings.city-grid-four .live-mini,
+#tableWrap .your-buildings.city-grid-four .slot{
+ width:40px!important;height:58px!important;min-width:40px!important;max-width:40px!important;flex:0 0 40px!important
+}
+#tableWrap.layout-4 .your-buildings.city-grid-four{
+ grid-template-columns:repeat(4,46px)!important;grid-template-rows:repeat(2,66px)!important;gap:6px!important
+}
+#tableWrap.layout-4 .your-buildings.city-grid-four .live-mini,
+#tableWrap.layout-4 .your-buildings.city-grid-four .slot{
+ width:46px!important;height:66px!important;min-width:46px!important;max-width:46px!important;flex:0 0 46px!important
+}
+#tableWrap.layout-4 .you-board{width:min(510px,65vw)!important}
+#tableWrap.layout-4 .op-city.city-grid-four{min-height:116px}
+@media(max-width:760px){
+ #tableWrap.layout-4,#tableWrap.layout-5,#tableWrap.layout-6,#tableWrap.layout-7{width:96vw;height:76vw}
+ #tableWrap .you-board{width:min(340px,76vw)!important}
+ #tableWrap .your-buildings.city-grid-four{grid-template-columns:repeat(4,28px)!important;grid-template-rows:repeat(2,40px)!important;gap:3px!important}
+ #tableWrap .your-buildings.city-grid-four .live-mini,#tableWrap .your-buildings.city-grid-four .slot{width:28px!important;height:40px!important;min-width:28px!important;max-width:28px!important;flex-basis:28px!important}
+ #tableWrap.layout-4 .your-buildings.city-grid-four{grid-template-columns:repeat(4,32px)!important;grid-template-rows:repeat(2,46px)!important}
+ #tableWrap.layout-4 .your-buildings.city-grid-four .live-mini,#tableWrap.layout-4 .your-buildings.city-grid-four .slot{width:32px!important;height:46px!important;min-width:32px!important;max-width:32px!important;flex-basis:32px!important}
+ #tableWrap.layout-4 .opponent{width:145px}
+ #tableWrap.layout-5 .opponent,#tableWrap.layout-6 .opponent,#tableWrap.layout-7 .opponent{width:120px}
+}
+</style>
+
+
+<style id="v28-readable-character-picker">
+#gameDialog>.game-panel{width:min(1120px,97vw)}
+#gameDialog .game-cards:has(.character-choice){
+ display:grid!important;
+ grid-template-columns:repeat(auto-fit,minmax(185px,1fr));
+ gap:12px;max-height:min(62vh,650px);overflow-y:auto;
+ padding:4px 8px 12px;align-items:stretch
+}
+#gameDialog .game-card.character-choice{
+ width:auto!important;min-height:0!important;height:100%;
+ padding:9px;background:linear-gradient(145deg,#191914,#0a1110);
+ display:flex;flex-direction:column;gap:7px;text-align:center
+}
+#gameDialog .game-card.character-choice img{
+ width:min(100%,168px)!important;height:218px!important;object-fit:contain!important;
+ background:#12110e;border:1px solid #9c8051;border-radius:5px
+}
+#gameDialog .game-card.character-choice b{font-size:12px;color:#f5dca9;line-height:1.2}
+#gameDialog .game-card.character-choice .character-ability{
+ display:block;font:12px/1.42 Georgia,serif;color:#e3d4b9;text-align:left;
+ background:#101715;border:1px solid #55452e;border-radius:5px;padding:8px;flex:1
+}
+#gameDialog .game-card.character-choice small{font-size:10px;color:#d7bc83}
+@media(max-width:640px){
+ #gameDialog .game-cards:has(.character-choice){grid-template-columns:repeat(2,minmax(0,1fr));max-height:58vh;gap:8px}
+ #gameDialog .game-card.character-choice img{height:165px!important}
+ #gameDialog .game-card.character-choice .character-ability{font-size:10px}
+}
+</style>
+
+
+<style id="v30-small-screen-seat-fit">
+@media(max-width:760px){
+ #tableWrap.layout-4 .opponent{width:132px!important;min-height:118px}
+ #tableWrap.layout-5 .opponent{width:118px!important;min-height:112px}
+ #tableWrap.layout-6 .opponent,#tableWrap.layout-7 .opponent{width:108px!important;min-height:106px}
+ #tableWrap.layout-4 .op-city.city-grid-four{grid-template-columns:repeat(4,24px);grid-template-rows:repeat(2,36px);gap:2px;min-height:76px}
+ #tableWrap.layout-4 .op-city.city-grid-four img.live-mini{width:24px!important;height:36px!important;min-width:24px!important;max-width:24px!important;flex-basis:24px!important}
 }
 </style>
 
